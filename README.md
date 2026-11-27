@@ -12,6 +12,7 @@ Runs the real firmware on this Mac, with a web remote standing in for the IR rec
 cp firmware/AppleRemoteSonos/settings.example.h firmware/AppleRemoteSonos/settings.h
 python3 sim/server.py          # drives the speaker in settings.h
 python3 sim/server.py --fake   # drives a fake speaker, nothing in the house changes
+python3 sim/server.py --fake --lag 3   # the fake takes 3 seconds to apply each change
 ```
 
 Then open http://localhost:8765. Click or hold the buttons, or use the arrow keys, Space, Enter and M. The page shows the speaker's volume, mute and playback, plus the firmware's serial output.
@@ -30,3 +31,7 @@ Then open http://localhost:8765. Click or hold the buttons, or use the arrow key
 The Living Room is a stereo pair of two Play:1 speakers. 192.168.1.150 leads the pair and takes the commands. 192.168.1.40 is hidden behind it. Reserve both addresses in the router.
 
 The Play:1 at .150 usually answers in about 15 ms, but sometimes takes 3 to 6 seconds. The firmware waits up to 4 seconds per request.
+
+## Slow speakers
+
+Presses never wait on the speaker. They add up in a pending batch: volume steps sum, play and mute toggles cancel in pairs, skips count. A separate task sends the batch once its first press is `SETTLE_MS` old and the speaker has answered the previous batch. Three taps on + during a 3 second stall arrive as one +6.

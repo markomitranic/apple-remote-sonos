@@ -8,6 +8,7 @@ stdin, the firmware talks to Sonos, and its serial output streams back to the pa
 
     python3 sim/server.py          drives the Sonos in firmware settings.h
     python3 sim/server.py --fake   drives a fake Sonos that lives in this process
+    python3 sim/server.py --fake --lag 3   the fake takes 3 seconds to apply each change
 """
 
 import argparse
@@ -47,7 +48,7 @@ def build():
     """Compiles the firmware with the host fakes. Raises when the compiler fails."""
     BINARY.parent.mkdir(exist_ok=True)
     subprocess.run(
-        ["c++", "-std=c++17", "-Wall", "-Wextra", "-I", str(SIM / "fakes"), str(SIM / "main.cpp"), "-lcurl", "-o", str(BINARY)],
+        ["c++", "-std=c++20", "-Wall", "-Wextra", "-I", str(SIM / "fakes"), str(SIM / "main.cpp"), "-lcurl", "-o", str(BINARY)],
         check=True,
     )
 
@@ -192,15 +193,19 @@ def watch_sonos(feed, host, label):
 
 
 class FakeSonos(BaseHTTPRequestHandler):
-    """A speaker that only keeps volume, mute and playback in memory."""
+    """A speaker that only keeps volume, mute and playback in memory. Changes take `lag` seconds, reads are instant."""
 
     state = {"volume": 18, "muted": False, "playing": False}
+    lag = 0.0
 
     def do_POST(self):
         action = self.headers.get("SOAPACTION", "").strip('"').split("#")[-1]
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         state = FakeSonos.state
         reply = ""
+
+        if not action.startswith("Get"):
+            time.sleep(FakeSonos.lag)
 
         if action == "SetRelativeVolume":
             state["volume"] = max(0, min(100, state["volume"] + int(tag(body, "Adjustment"))))
@@ -280,6 +285,7 @@ def page_handler(feed, remote):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fake", action="store_true", help="use a fake Sonos instead of the real one")
+    parser.add_argument("--lag", type=float, default=0, help="seconds the fake Sonos takes to apply each change")
     parser.add_argument("--port", type=int, default=PORT)
     options = parser.parse_args()
 
@@ -290,6 +296,7 @@ def main():
     if options.fake:
         host = f"127.0.0.1:{FAKE_PORT}"
         label = "Fake Sonos"
+        FakeSonos.lag = options.lag
         env["SIM_SONOS_HOST"] = host
         fake = ThreadingHTTPServer(("127.0.0.1", FAKE_PORT), FakeSonos)
         threading.Thread(target=fake.serve_forever, daemon=True).start()

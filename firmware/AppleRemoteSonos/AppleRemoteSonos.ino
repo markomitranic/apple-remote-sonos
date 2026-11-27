@@ -2,12 +2,17 @@
  * Apple Remote to Sonos bridge.
  * Reads the aluminium Apple Remote through a 38 kHz IR receiver and sends
  * the matching UPnP command to one Sonos speaker over Wi-Fi.
+ *
+ * Presses are collected into one pending batch. A separate sender task ships
+ * the batch once it has settled and the speaker answered the previous one,
+ * so a slow speaker never makes the remote miss a press.
  */
 
 #define DECODE_NEC
 #include <IRremote.hpp>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <mutex>
 #include "settings.h"
 
 const uint8_t IR_PIN = D2;
@@ -16,6 +21,7 @@ const int RAMP_STEP = 1;
 const uint32_t RAMP_AFTER_MS = 350;
 const uint32_t RAMP_EVERY_MS = 200;
 const uint32_t SAME_PRESS_MS = 150;
+const uint32_t SETTLE_MS = 500;
 
 enum AppleButton : uint8_t {
   MENU = 0x01,
@@ -33,7 +39,21 @@ struct Held {
   uint32_t lastStep;
 };
 
+struct Batch {
+  int volume = 0;
+  int tracks = 0;
+  bool togglePlayback = false;
+  bool toggleMute = false;
+  uint32_t firstPressAt = 0;
+
+  bool isEmpty() const {
+    return !volume && !tracks && !togglePlayback && !toggleMute;
+  }
+};
+
 Held held = {};
+Batch pending;
+std::mutex pendingLock;
 
 
 /**
@@ -61,11 +81,12 @@ String sonos(const char* service, const char* action, const String& args = "") {
   http.addHeader("Content-Type", "text/xml; charset=\"utf-8\"");
   http.addHeader("SOAPACTION", "\"" + type + "#" + action + "\"");
 
+  uint32_t startedAt = millis();
   int status = http.POST(body);
   String response = status == 200 ? http.getString() : "";
   http.end();
 
-  Serial.printf("%s %s -> %d\n", service, action, status);
+  Serial.printf("%s %s -> %d in %u ms\n", service, action, status, millis() - startedAt);
   return response;
 }
 
@@ -75,6 +96,7 @@ String sonos(const char* service, const char* action, const String& args = "") {
  * @example changeVolume(-2); // two steps quieter
  */
 void changeVolume(int steps) {
+  Serial.printf("Volume %+d\n", steps);
   sonos("RenderingControl", "SetRelativeVolume", "<Channel>Master</Channel><Adjustment>" + String(steps) + "</Adjustment>");
 }
 
@@ -105,17 +127,85 @@ void toggleMute() {
 
 
 /**
- * Runs the action for a fresh button press.
+ * Skips forward for positive counts and back for negative ones, one track at a time.
+ * @example skipTracks(-2); // two tracks back
+ */
+void skipTracks(int tracks) {
+  for (int skipped = 0; skipped < abs(tracks); skipped++) {
+    sonos("AVTransport", tracks > 0 ? "Next" : "Previous");
+  }
+}
+
+
+/**
+ * Adds a change to the pending batch. Toggles cancel out in pairs, numbers add up.
+ * @example collect({ .volume = 2 }); // two steps louder, eventually
+ */
+void collect(const Batch& change) {
+  std::lock_guard<std::mutex> lock(pendingLock);
+
+  if (pending.isEmpty()) pending.firstPressAt = millis();
+
+  pending.volume += change.volume;
+  pending.tracks += change.tracks;
+  pending.togglePlayback ^= change.togglePlayback;
+  pending.toggleMute ^= change.toggleMute;
+}
+
+
+/**
+ * Hands over the pending batch once its first press is SETTLE_MS old, and starts a fresh one.
+ * Returns an empty batch while there is nothing to send or it is still settling.
+ * @example takeSettled(millis()); // { .volume = 6 }
+ */
+Batch takeSettled(uint32_t now) {
+  std::lock_guard<std::mutex> lock(pendingLock);
+
+  bool isSettling = now - pending.firstPressAt < SETTLE_MS;
+  if (pending.isEmpty() || isSettling) return {};
+
+  Batch batch = pending;
+  pending = {};
+  return batch;
+}
+
+
+/**
+ * Sends one batch to the speaker, waiting for each answer before the next request.
+ * @example send({ .volume = 6, .toggleMute = true });
+ */
+void send(const Batch& batch) {
+  if (batch.volume) changeVolume(batch.volume);
+  if (batch.toggleMute) toggleMute();
+  if (batch.togglePlayback) togglePlayback();
+  if (batch.tracks) skipTracks(batch.tracks);
+}
+
+
+/**
+ * Sender task. Picks up a settled batch whenever the previous one is done.
+ * @example xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
+ */
+void sendForever(void*) {
+  for (;;) {
+    send(takeSettled(millis()));
+    delay(10);
+  }
+}
+
+
+/**
+ * Collects the change for a fresh button press.
  * @example press(VOLUME_UP); // two steps louder
  */
 void press(uint8_t button) {
   switch (button) {
-    case VOLUME_UP:   changeVolume(TAP_STEP); break;
-    case VOLUME_DOWN: changeVolume(-TAP_STEP); break;
-    case PLAY:        togglePlayback(); break;
-    case NEXT:        sonos("AVTransport", "Next"); break;
-    case PREVIOUS:    sonos("AVTransport", "Previous"); break;
-    case MENU:        toggleMute(); break;
+    case VOLUME_UP:   collect({ .volume = TAP_STEP }); break;
+    case VOLUME_DOWN: collect({ .volume = -TAP_STEP }); break;
+    case NEXT:        collect({ .tracks = 1 }); break;
+    case PREVIOUS:    collect({ .tracks = -1 }); break;
+    case PLAY:        collect({ .togglePlayback = true }); break;
+    case MENU:        collect({ .toggleMute = true }); break;
   }
 }
 
@@ -131,7 +221,7 @@ void ramp(uint32_t now) {
   if (!isVolume || isWaiting) return;
 
   held.lastStep = now;
-  changeVolume(held.button == VOLUME_UP ? RAMP_STEP : -RAMP_STEP);
+  collect({ .volume = held.button == VOLUME_UP ? RAMP_STEP : -RAMP_STEP });
 }
 
 
@@ -176,6 +266,7 @@ void setup() {
   Serial.begin(115200);
   connectWifi();
   IrReceiver.begin(IR_PIN);
+  xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
   Serial.println("Listening for the Apple Remote");
 }
 

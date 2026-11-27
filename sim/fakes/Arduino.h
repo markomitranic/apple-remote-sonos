@@ -1,6 +1,6 @@
 /**
  * Host stand-in for the slice of the Arduino core the firmware uses:
- * String, Serial, millis, delay and the XIAO pin names.
+ * String, Serial, millis, delay, xTaskCreate and the XIAO pin names.
  */
 
 #pragma once
@@ -9,6 +9,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <thread>
 
@@ -62,4 +63,14 @@ inline uint32_t millis() {
 
 inline void delay(uint32_t ms) {
   std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+
+/**
+ * Runs a FreeRTOS-style task on its own thread. Stack size and priority mean nothing here.
+ * @example xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
+ */
+inline int xTaskCreate(void (*task)(void*), const char*, uint32_t, void* parameter, unsigned, void*) {
+  std::thread(task, parameter).detach();
+  return 1;
 }
