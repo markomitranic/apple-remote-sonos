@@ -16,8 +16,8 @@
 #include "settings.h"
 
 const uint8_t IR_PIN = D2;
-const int TAP_STEP = 2;
-const int RAMP_STEP = 1;
+const int TAP_STEP = 5;
+const int RAMP_STEP = 2;
 const uint32_t RAMP_AFTER_MS = 350;
 const uint32_t RAMP_EVERY_MS = 200;
 const uint32_t SAME_PRESS_MS = 150;
@@ -87,7 +87,7 @@ String sonos(const char* service, const char* action, const String& args = "") {
 
 /**
  * Moves the speaker volume up or down by a number of steps.
- * @example changeVolume(-2); // two steps quieter
+ * @example changeVolume(-5); // five steps quieter
  */
 void changeVolume(int steps) {
   Serial.printf("Volume %+d\n", steps);
@@ -133,7 +133,7 @@ void skipTracks(int tracks) {
 
 /**
  * Adds a change to the pending batch. Toggles cancel out in pairs, numbers add up.
- * @example collect({ .volume = 2 }); // two steps louder, eventually
+ * @example collect({ .volume = 5 }); // five steps louder, eventually
  */
 void collect(const Batch& change) {
   std::lock_guard<std::mutex> lock(pendingLock);
@@ -184,7 +184,7 @@ void sendForever(void*) {
 
 /**
  * Collects the change for a fresh button press.
- * @example press(VOLUME_UP); // two steps louder
+ * @example press(VOLUME_UP); // five steps louder
  */
 void press(uint8_t button) {
   switch (button) {
