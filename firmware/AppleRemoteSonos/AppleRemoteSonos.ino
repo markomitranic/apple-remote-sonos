@@ -4,8 +4,8 @@
  * the matching UPnP command to one Sonos speaker over Wi-Fi.
  *
  * Presses are collected into one pending batch. A separate sender task ships
- * the batch once it has settled and the speaker answered the previous one,
- * so a slow speaker never makes the remote miss a press.
+ * it as soon as the speaker has answered the previous one, so a slow speaker
+ * never makes the remote miss a press, and presses made meanwhile add up.
  */
 
 #define DECODE_NEC
@@ -21,7 +21,6 @@ const int RAMP_STEP = 1;
 const uint32_t RAMP_AFTER_MS = 350;
 const uint32_t RAMP_EVERY_MS = 200;
 const uint32_t SAME_PRESS_MS = 150;
-const uint32_t SETTLE_MS = 500;
 
 enum AppleButton : uint8_t {
   MENU = 0x01,
@@ -44,11 +43,6 @@ struct Batch {
   int tracks = 0;
   bool togglePlayback = false;
   bool toggleMute = false;
-  uint32_t firstPressAt = 0;
-
-  bool isEmpty() const {
-    return !volume && !tracks && !togglePlayback && !toggleMute;
-  }
 };
 
 Held held = {};
@@ -144,8 +138,6 @@ void skipTracks(int tracks) {
 void collect(const Batch& change) {
   std::lock_guard<std::mutex> lock(pendingLock);
 
-  if (pending.isEmpty()) pending.firstPressAt = millis();
-
   pending.volume += change.volume;
   pending.tracks += change.tracks;
   pending.togglePlayback ^= change.togglePlayback;
@@ -154,15 +146,11 @@ void collect(const Batch& change) {
 
 
 /**
- * Hands over the pending batch once its first press is SETTLE_MS old, and starts a fresh one.
- * Returns an empty batch while there is nothing to send or it is still settling.
- * @example takeSettled(millis()); // { .volume = 6 }
+ * Hands over everything pressed since the last call and starts a fresh batch.
+ * @example takePending(); // { .volume = 6 }
  */
-Batch takeSettled(uint32_t now) {
+Batch takePending() {
   std::lock_guard<std::mutex> lock(pendingLock);
-
-  bool isSettling = now - pending.firstPressAt < SETTLE_MS;
-  if (pending.isEmpty() || isSettling) return {};
 
   Batch batch = pending;
   pending = {};
@@ -183,12 +171,12 @@ void send(const Batch& batch) {
 
 
 /**
- * Sender task. Picks up a settled batch whenever the previous one is done.
+ * Sender task. Picks up the pending batch whenever the previous one is done.
  * @example xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
  */
 void sendForever(void*) {
   for (;;) {
-    send(takeSettled(millis()));
+    send(takePending());
     delay(10);
   }
 }

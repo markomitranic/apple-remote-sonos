@@ -34,4 +34,4 @@ The Play:1 at .150 usually answers in about 15 ms, but sometimes takes 3 to 6 se
 
 ## Slow speakers
 
-Presses never wait on the speaker. They add up in a pending batch: volume steps sum, play and mute toggles cancel in pairs, skips count. A separate task sends the batch once its first press is `SETTLE_MS` old and the speaker has answered the previous batch. Three taps on + during a 3 second stall arrive as one +6.
+Presses never wait on the speaker. They add up in a pending batch: volume steps sum, play and mute toggles cancel in pairs, skips count. A separate task sends the batch as soon as the speaker has answered the previous one, so on a normal day every tap goes out right away. Three taps on + during a 3 second stall arrive as one +6.
