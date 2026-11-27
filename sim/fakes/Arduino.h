@@ -13,7 +13,7 @@
 #include <string>
 #include <thread>
 
-static const uint8_t D2 = 4;
+static const uint8_t D2 = 2;
 
 
 class String {
