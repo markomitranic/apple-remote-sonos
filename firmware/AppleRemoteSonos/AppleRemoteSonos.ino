@@ -1,270 +1,128 @@
 /**
  * Apple Remote to Sonos bridge.
  * Reads the aluminium Apple Remote through a 38 kHz IR receiver and sends
- * the matching UPnP command to one Sonos speaker over Wi-Fi.
- *
- * Presses are collected into one pending batch. A separate sender task ships
- * it as soon as the speaker has answered the previous one, so a slow speaker
- * never makes the remote miss a press, and presses made meanwhile add up.
+ * the matching UPnP command to one Sonos room over Wi-Fi. The board also
+ * serves a web page with the same buttons, the room's volume and its log.
  */
 
 #define DECODE_NEC
 #include <IRremote.hpp>
-#include <WiFi.h>
-#include <HTTPClient.h>
-#include <mutex>
+#include <ArduinoOTA.h>
 #include "settings.h"
+#include "journal.h"
+#include "sonos.h"
+#include "buttons.h"
+#include "web.h"
 
 const uint8_t IR_PIN = D2;
-const int TAP_STEP = 5;
-const int RAMP_STEP = 2;
-const uint32_t RAMP_AFTER_MS = 350;
-const uint32_t RAMP_EVERY_MS = 200;
-const uint32_t SAME_PRESS_MS = 150;
-
-enum AppleButton : uint8_t {
-  MENU = 0x01,
-  PLAY = 0x02,
-  NEXT = 0x03,
-  PREVIOUS = 0x04,
-  VOLUME_UP = 0x05,
-  VOLUME_DOWN = 0x06,
-};
-
-struct Held {
-  uint8_t button;
-  uint32_t since;
-  uint32_t lastSeen;
-  uint32_t lastStep;
-};
-
-struct Batch {
-  int volume = 0;
-  int tracks = 0;
-  bool togglePlayback = false;
-  bool toggleMute = false;
-};
-
-Held held = {};
-Batch pending;
-std::mutex pendingLock;
+const uint32_t READ_ROOM_EVERY_MS = 1000;
 
 
 /**
- * Sends one SOAP action to the speaker and returns the response body.
- * Returns an empty string when Wi-Fi is down or Sonos answers with an error.
- * @example sonos("AVTransport", "Next"); // "<s:Envelope>..."
- */
-String sonos(const char* service, const char* action, const String& args = "") {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Wi-Fi is down, skipped " + String(action));
-    return "";
-  }
-
-  String type = String("urn:schemas-upnp-org:service:") + service + ":1";
-  String body =
-    "<?xml version=\"1.0\"?>"
-    "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
-    "<s:Body><u:" + String(action) + " xmlns:u=\"" + type + "\">"
-    "<InstanceID>0</InstanceID>" + args +
-    "</u:" + String(action) + "></s:Body></s:Envelope>";
-
-  HTTPClient http;
-  http.begin(String("http://") + SONOS_IP + ":1400/MediaRenderer/" + service + "/Control");
-  http.setTimeout(4000);
-  http.addHeader("Content-Type", "text/xml; charset=\"utf-8\"");
-  http.addHeader("SOAPACTION", "\"" + type + "#" + action + "\"");
-
-  uint32_t startedAt = millis();
-  int status = http.POST(body);
-  String response = status == 200 ? http.getString() : "";
-  http.end();
-
-  Serial.printf("%s %s -> %d in %u ms\n", service, action, status, millis() - startedAt);
-  return response;
-}
-
-
-/**
- * Moves the speaker volume up or down by a number of steps.
- * @example changeVolume(-5); // five steps quieter
- */
-void changeVolume(int steps) {
-  Serial.printf("Volume %+d\n", steps);
-  sonos("RenderingControl", "SetRelativeVolume", "<Channel>Master</Channel><Adjustment>" + String(steps) + "</Adjustment>");
-}
-
-
-/**
- * Pauses when something is playing, plays otherwise.
- * @example togglePlayback();
- */
-void togglePlayback() {
-  bool isPlaying = sonos("AVTransport", "GetTransportInfo").indexOf("PLAYING") >= 0;
-
-  if (isPlaying) {
-    sonos("AVTransport", "Pause");
-  } else {
-    sonos("AVTransport", "Play", "<Speed>1</Speed>");
-  }
-}
-
-
-/**
- * Mutes the speaker, or unmutes it when it is already muted.
- * @example toggleMute();
- */
-void toggleMute() {
-  bool isMuted = sonos("RenderingControl", "GetMute", "<Channel>Master</Channel>").indexOf("<CurrentMute>1") >= 0;
-  sonos("RenderingControl", "SetMute", String("<Channel>Master</Channel><DesiredMute>") + (isMuted ? "0" : "1") + "</DesiredMute>");
-}
-
-
-/**
- * Skips forward for positive counts and back for negative ones, one track at a time.
- * @example skipTracks(-2); // two tracks back
- */
-void skipTracks(int tracks) {
-  for (int skipped = 0; skipped < abs(tracks); skipped++) {
-    sonos("AVTransport", tracks > 0 ? "Next" : "Previous");
-  }
-}
-
-
-/**
- * Adds a change to the pending batch. Toggles cancel out in pairs, numbers add up.
- * @example collect({ .volume = 5 }); // five steps louder, eventually
- */
-void collect(const Batch& change) {
-  std::lock_guard<std::mutex> lock(pendingLock);
-
-  pending.volume += change.volume;
-  pending.tracks += change.tracks;
-  pending.togglePlayback ^= change.togglePlayback;
-  pending.toggleMute ^= change.toggleMute;
-}
-
-
-/**
- * Hands over everything pressed since the last call and starts a fresh batch.
- * @example takePending(); // { .volume = 6 }
- */
-Batch takePending() {
-  std::lock_guard<std::mutex> lock(pendingLock);
-
-  Batch batch = pending;
-  pending = {};
-  return batch;
-}
-
-
-/**
- * Sends one batch to the speaker, waiting for each answer before the next request.
- * @example send({ .volume = 6, .toggleMute = true });
- */
-void send(const Batch& batch) {
-  if (batch.volume) changeVolume(batch.volume);
-  if (batch.toggleMute) toggleMute();
-  if (batch.togglePlayback) togglePlayback();
-  if (batch.tracks) skipTracks(batch.tracks);
-}
-
-
-/**
- * Sender task. Picks up the pending batch whenever the previous one is done.
+ * Sender task. Ships the pending batch whenever the previous one is done, and
+ * keeps the room state fresh while the web page is open.
  * @example xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
  */
 void sendForever(void*) {
+  speaker = findSpeaker();
+  uint32_t readAt = 0;
+
   for (;;) {
-    send(takePending());
+    if (send(takePending())) readAt = 0;
+
+    if (isWatched() && millis() - readAt >= READ_ROOM_EVERY_MS) {
+      readAt = millis();
+      readRoom();
+    }
+
     delay(10);
   }
 }
 
 
 /**
- * Collects the change for a fresh button press.
- * @example press(VOLUME_UP); // five steps louder
+ * Joins the strongest access point of the Wi-Fi network, not the first one heard.
+ * Waits up to 10 seconds before carrying on and retrying in the background.
+ * @example connectWifi(); // "Online at 192.168.1.17 via f0:87:56:1c:b8:b0, channel 6, -58 dBm"
  */
-void press(uint8_t button) {
-  switch (button) {
-    case VOLUME_UP:   collect({ .volume = TAP_STEP }); break;
-    case VOLUME_DOWN: collect({ .volume = -TAP_STEP }); break;
-    case NEXT:        collect({ .tracks = 1 }); break;
-    case PREVIOUS:    collect({ .tracks = -1 }); break;
-    case PLAY:        collect({ .togglePlayback = true }); break;
-    case MENU:        collect({ .toggleMute = true }); break;
-  }
-}
-
-
-/**
- * Ramps the volume while + or − stays held, after a short pause.
- * Other held buttons do nothing, so a held play button never toggles twice.
- * @example ramp(millis());
- */
-void ramp(uint32_t now) {
-  bool isVolume = held.button == VOLUME_UP || held.button == VOLUME_DOWN;
-  bool isWaiting = now - held.since < RAMP_AFTER_MS || now - held.lastStep < RAMP_EVERY_MS;
-  if (!isVolume || isWaiting) return;
-
-  held.lastStep = now;
-  collect({ .volume = held.button == VOLUME_UP ? RAMP_STEP : -RAMP_STEP });
-}
-
-
-/**
- * Sorts one decoded IR frame into a new press or a held button.
- * @example handle(0x0B, false, millis()); // volume up press
- */
-void handle(uint8_t command, bool isRepeatFrame, uint32_t now) {
-  uint8_t button = command >> 1;
-  bool isHeld = isRepeatFrame || (button == held.button && now - held.lastSeen < SAME_PRESS_MS);
-
-  if (isHeld) {
-    held.lastSeen = now;
-    ramp(now);
-    return;
-  }
-
-  held = { button, now, now, now };
-  Serial.printf("Button 0x%02X\n", button);
-  press(button);
-}
-
-
 void connectWifi() {
+  WiFi.onEvent(reportWifi);
   WiFi.mode(WIFI_STA);
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_NAME, WIFI_PASSWORD);
 
-  Serial.print("Joining " + String(WIFI_NAME));
+  say("Joining %s", WIFI_NAME);
   for (int tries = 0; tries < 40 && WiFi.status() != WL_CONNECTED; tries++) {
     delay(250);
-    Serial.print(".");
   }
 
-  bool isOnline = WiFi.status() == WL_CONNECTED;
-  Serial.println(isOnline ? " online at " + WiFi.localIP().toString() : " failed, retrying in the background");
+  if (WiFi.status() != WL_CONNECTED) say("Wi-Fi failed, retrying in the background");
 }
 
 
-void setup() {
-  Serial.begin(115200);
-  connectWifi();
-  IrReceiver.begin(IR_PIN);
-  xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
-  Serial.println("Listening for the Apple Remote");
+/**
+ * Logs every Wi-Fi drop and join, with the access point, channel and signal.
+ * @example WiFi.onEvent(reportWifi);
+ */
+void reportWifi(arduino_event_id_t event, arduino_event_info_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    say("Wi-Fi dropped, reason %d", info.wifi_sta_disconnected.reason);
+  }
+
+  if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    say("Online at %s via %s, channel %d, %d dBm",
+      WiFi.localIP().toString().c_str(), WiFi.BSSIDstr().c_str(), WiFi.channel(), WiFi.RSSI());
+  }
 }
 
 
-void loop() {
+/**
+ * Accepts firmware updates over Wi-Fi, guarded by the Wi-Fi password.
+ * @example startUpdates(); // arduino-cli upload --protocol network
+ */
+void startUpdates() {
+  ArduinoOTA.setHostname("apple-remote");
+  ArduinoOTA.setMdnsEnabled(false);
+  ArduinoOTA.setPassword(WIFI_PASSWORD);
+  ArduinoOTA.onStart([]() { say("Receiving new firmware over Wi-Fi"); });
+  ArduinoOTA.onError([](ota_error_t error) { say("Firmware update failed, error %d", error); });
+  ArduinoOTA.begin();
+}
+
+
+/**
+ * Hands one decoded Apple Remote frame to the buttons.
+ * @example readRemote();
+ */
+void readRemote() {
   if (!IrReceiver.decode()) return;
 
   IRData frame = IrReceiver.decodedIRData;
   IrReceiver.resume();
 
   if (frame.protocol != APPLE) return;
-  handle(frame.command, frame.flags & IRDATA_FLAGS_IS_REPEAT, millis());
+  handle(frame.command >> 1, frame.flags & IRDATA_FLAGS_IS_REPEAT, millis());
+}
+
+
+void setup() {
+  Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);
+  connectWifi();
+  MDNS.begin("apple-remote");
+  startWeb();
+  startUpdates();
+  IrReceiver.begin(IR_PIN);
+  xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
+  say("Listening for the Apple Remote, page at http://apple-remote.local");
+}
+
+
+void loop() {
+  web.handleClient();
+  ArduinoOTA.handle();
+  readRemote();
 }

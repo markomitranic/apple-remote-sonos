@@ -1,9 +1,15 @@
-<!doctype html>
+/**
+ * The web page the board serves at http://apple-remote.local.
+ */
+
+#pragma once
+
+const char PAGE[] = R"page(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Remote Simulator</title>
+<title>Apple Remote</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Inter:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -51,6 +57,7 @@ main { height: 100%; display: grid; grid-template-columns: minmax(260px, 340px) 
 .speaker { padding: 28px 32px 24px; display: grid; gap: 18px; border-bottom: 1px solid var(--line); }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .head h1 { margin: 0; font: 500 22px var(--display); letter-spacing: -0.01em; }
+.head h1 small { margin-left: 10px; font: 13px var(--mono); color: var(--muted); letter-spacing: 0; }
 .status { display: inline-flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--muted); }
 .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .status[data-state="live"]::before { background: var(--good); }
@@ -97,7 +104,7 @@ kbd { font: 11.5px var(--mono); color: var(--ink); border: 1px solid var(--line)
     <div class="speaker">
       <div class="head">
         <h1 id="label">Connecting…</h1>
-        <span class="status" id="status" data-state="wait">waiting for the simulator</span>
+        <span class="status" id="status" data-state="wait">connecting to the board</span>
       </div>
       <div class="readout">
         <div class="volume" id="volume">–</div>
@@ -106,6 +113,7 @@ kbd { font: 11.5px var(--mono); color: var(--ink); border: 1px solid var(--line)
           <div class="facts">
             <span>playback <b id="playback">–</b></span>
             <span>mute <b id="muted">–</b></span>
+            <span>wi-fi <b id="wifi">–</b></span>
           </div>
         </div>
       </div>
@@ -119,7 +127,7 @@ kbd { font: 11.5px var(--mono); color: var(--ink); border: 1px solid var(--line)
       <span><kbd>M</kbd> menu, mute</span>
     </div>
 
-    <div class="log" id="log" aria-live="polite"><p class="empty">Serial output from the firmware shows up here.</p></div>
+    <div class="log" id="log" aria-live="polite"><p class="empty">The board's log shows up here.</p></div>
   </section>
 </main>
 
@@ -155,8 +163,22 @@ const WEDGES = [
   { button: "previous", from: 135, glyph: "⏮" },
 ];
 
+const CODES = {
+  menu: 0x01,
+  next: 0x03,
+  previous: 0x04,
+  up: 0x05,
+  down: 0x06,
+  center: 0x2E,
+  play: 0x2F,
+};
+
+const REPEAT_EVERY_MS = 108;
+const POLL_EVERY_MS = 700;
+
 const keys = {};
 let sendingTimer = null;
+let nextLine = 0;
 
 
 const draw = (name, attrs, parent = remote) => {
@@ -214,24 +236,22 @@ const flashWindow = () => {
   sendingTimer = setTimeout(() => window.irWindow.classList.remove("is-sending"), 140);
 };
 
-const post = (button, phase) =>
-  fetch("/button", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ button, phase }),
-  }).catch(() => setStatus("down", "simulator unreachable"));
+const sendFrame = (button, isRepeat) => {
+  flashWindow();
+  fetch(`/frame?button=${CODES[button]}&repeat=${isRepeat ? 1 : 0}`, { method: "POST" })
+    .catch(() => setStatus("down", "board unreachable"));
+};
 
 let held = null;
-let repeatFlash = null;
+let repeating = null;
 
 const press = button => {
   if (held) return;
   held = button;
   keys[button].key.classList.add("is-down");
   keys[button].label.classList.add("is-down");
-  flashWindow();
-  repeatFlash = setInterval(flashWindow, 108);
-  post(button, "down");
+  sendFrame(button, false);
+  repeating = setInterval(() => sendFrame(button, true), REPEAT_EVERY_MS);
 };
 
 const release = button => {
@@ -239,8 +259,7 @@ const release = button => {
   held = null;
   keys[button].key.classList.remove("is-down");
   keys[button].label.classList.remove("is-down");
-  clearInterval(repeatFlash);
-  post(button, "up");
+  clearInterval(repeating);
 };
 
 
@@ -252,8 +271,8 @@ const setStatus = (state, text) => {
 
 const tone = line => {
   if (line.startsWith("Button")) return "press";
-  if (/-> 200$/.test(line)) return "ok";
-  if (/-> -?\d+$/.test(line) || /down|failed|stopped/i.test(line)) return "fail";
+  if (/-> 200 in/.test(line) || / is at /.test(line)) return "ok";
+  if (/-> -?\d+ in/.test(line) || /down|failed|lost|no room|none of/i.test(line)) return "fail";
   return "";
 };
 
@@ -272,28 +291,42 @@ const appendLog = ({ at, text: line }) => {
   if (isAtBottom) log.scrollTop = log.scrollHeight;
 };
 
-const showSonos = state => {
-  document.getElementById("label").textContent = state.label;
-  if (!state.online) {
-    setStatus("down", "speaker not answering");
-    return;
+const clock = ms => new Date(ms).toTimeString().slice(0, 8);
+
+const showRoom = room => {
+  const label = document.getElementById("label");
+  label.textContent = room.name;
+  if (room.speaker) {
+    const address = document.createElement("small");
+    address.textContent = room.speaker;
+    label.append(address);
   }
+
+  if (!room.speaker) return setStatus("down", "speaker not found, press a button to search");
+  if (!room.online) return setStatus("down", "speaker not answering");
+
   setStatus("live", "live");
   const volume = document.getElementById("volume");
-  volume.textContent = state.volume;
-  volume.classList.toggle("is-muted", state.muted);
-  document.getElementById("fill").style.width = `${state.volume}%`;
-  document.getElementById("muted").textContent = state.muted ? "on" : "off";
-  document.getElementById("playback").textContent = PLAYBACK[state.playback] || "unknown";
+  volume.textContent = room.volume;
+  volume.classList.toggle("is-muted", room.muted);
+  document.getElementById("fill").style.width = `${room.volume}%`;
+  document.getElementById("muted").textContent = room.muted ? "on" : "off";
+  document.getElementById("playback").textContent = PLAYBACK[room.playback] || "unknown";
 };
 
-
-const connect = () => {
-  const events = new EventSource("/events");
-  events.addEventListener("serial", event => appendLog(JSON.parse(event.data)));
-  events.addEventListener("sonos", event => showSonos(JSON.parse(event.data)));
-  events.onopen = () => setStatus("wait", "reading the speaker");
-  events.onerror = () => setStatus("down", "simulator stopped, run python3 sim/server.py");
+const poll = async () => {
+  if (document.hidden) return;
+  try {
+    const response = await fetch(`/state?since=${nextLine}`);
+    const state = await response.json();
+    const boardStartedAt = Date.now() - state.now;
+    state.log.forEach(line => appendLog({ at: clock(boardStartedAt + line.at), text: line.text }));
+    if (state.log.length) nextLine = state.log.at(-1).id + 1;
+    showRoom(state.room);
+    document.getElementById("wifi").textContent = `${state.wifi.signal} dBm, ch ${state.wifi.channel}, ${state.wifi.ap}`;
+  } catch {
+    setStatus("down", "board unreachable");
+  }
 };
 
 
@@ -312,7 +345,9 @@ document.addEventListener("keyup", event => {
 window.addEventListener("blur", () => held && release(held));
 
 drawRemote();
-connect();
+poll();
+setInterval(poll, POLL_EVERY_MS);
 </script>
 </body>
 </html>
+)page";

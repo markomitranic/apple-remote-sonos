@@ -4,33 +4,33 @@ The aluminium Apple Remote controls the Living Room Sonos. A XIAO ESP32-C6 with 
 
 Build guide with parts, box and wiring: https://claude.ai/artifact/3CEyyA1qwHNMfeqPDHwYV6
 
-## Simulator
+## Web page
 
-Runs the real firmware on this Mac, with a web remote standing in for the IR receiver.
-
-```sh
-cp firmware/AppleRemoteSonos/settings.example.h firmware/AppleRemoteSonos/settings.h
-python3 sim/server.py          # drives the speaker in settings.h
-python3 sim/server.py --fake   # drives a fake speaker, nothing in the house changes
-python3 sim/server.py --fake --lag 3   # the fake takes 3 seconds to apply each change
-```
-
-Then open http://localhost:8765. Click or hold the buttons, or use the arrow keys, Space, Enter and M. The page shows the speaker's volume, mute and playback, plus the firmware's serial output.
-
-`sim/fakes` holds small host versions of the Arduino core, WiFi, HTTPClient (libcurl) and IRremote. The firmware compiles against them unchanged.
+The board serves a page at http://apple-remote.local with the same buttons as the remote, the room's volume, mute and playback, and the firmware's log. Page buttons go through the same code as infrared presses, so it is a full stand-in for the remote and the way to see the log without a USB cable. Arrow keys, Space, Enter and M work too.
 
 ## Flashing the board
 
 1. Open `firmware/AppleRemoteSonos/AppleRemoteSonos.ino` in Arduino IDE 2.
 2. Install the board package *esp32 by Espressif Systems* and the library *IRremote by Armin Joachimsmeyer*.
-3. Fill in `settings.h` with the Wi-Fi name and password. It stays out of git.
+3. Fill in `settings.h` with the Wi-Fi name, password and Sonos room. It stays out of git.
 4. Under Tools pick *XIAO_ESP32C6*, set *USB CDC On Boot* to *Enabled*, then upload.
 
-## Living Room
+## Updating over Wi-Fi
 
-The Living Room is a stereo pair of two Play:1 speakers. 192.168.1.150 leads the pair and takes the commands. 192.168.1.40 is hidden behind it. Reserve both addresses in the router.
+After the first USB flash, the board takes new firmware over Wi-Fi, guarded by the Wi-Fi password from `settings.h`.
 
-The Play:1 at .150 usually answers in about 15 ms, but sometimes takes 3 to 6 seconds. The firmware waits up to 4 seconds per request.
+```sh
+cd firmware/AppleRemoteSonos
+arduino-cli compile -b esp32:esp32:XIAO_ESP32C6:CDCOnBoot=cdc --output-dir /tmp/apple-remote .
+python3 ~/Library/Arduino15/packages/esp32/hardware/esp32/*/tools/espota.py \
+  -i apple-remote.local -a '<wifi password>' -f /tmp/apple-remote/AppleRemoteSonos.ino.bin
+```
+
+## Finding the speaker
+
+`settings.h` names a room, not an address, so the speakers can get any address from the router. At boot the board finds a Sonos over mDNS and asks it which speaker leads the room. For a stereo pair, that is the visible half. When a request can't reach the speaker, the board looks it up again and retries that request, so a new address never needs a restart.
+
+The Play:1 leading the Living Room usually answers in about 15 ms, but sometimes takes 3 to 6 seconds. The firmware waits up to 4 seconds per request.
 
 ## Slow speakers
 
