@@ -53,7 +53,7 @@ main { height: 100%; display: grid; grid-template-columns: minmax(260px, 340px) 
 .glyph.small { font-size: 5px; letter-spacing: .06em; }
 .glyph.is-down { fill: var(--surface); }
 
-.panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; }
+.panel { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-width: 0; }
 .speaker { padding: 28px 32px 24px; display: grid; gap: 18px; border-bottom: 1px solid var(--line); }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .head h1 { margin: 0; font: 500 22px var(--display); letter-spacing: -0.01em; }
@@ -72,6 +72,26 @@ main { height: 100%; display: grid; grid-template-columns: minmax(260px, 340px) 
 .facts { display: flex; gap: 8px 20px; flex-wrap: wrap; font: 12px var(--mono); color: var(--muted); }
 .facts b { color: var(--ink); font-weight: 500; }
 
+.speakers { padding: 20px 32px 22px; border-bottom: 1px solid var(--line); display: grid; gap: 14px; }
+.together { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.together h2 { margin: 0; font: 500 16px var(--display); letter-spacing: -0.005em; }
+.together p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+.switch { position: relative; flex: none; width: 48px; height: 28px; padding: 0; border: 0; border-radius: 14px; background: var(--line); cursor: pointer; transition: background .2s ease, opacity .2s ease; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .28); transition: transform .2s ease; }
+.switch[aria-checked="true"] { background: var(--good); }
+.switch[aria-checked="true"]::after { transform: translateX(20px); }
+.switch[aria-busy="true"] { cursor: progress; animation: thinking 1s ease-in-out infinite alternate; }
+.switch:disabled { opacity: .4; cursor: default; }
+.switch:focus { outline: none; }
+.switch:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+@keyframes thinking { to { opacity: .45; } }
+.groups { display: flex; flex-wrap: wrap; gap: 8px; min-height: 28px; }
+.group { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12.5px; line-height: 26px; overflow: hidden; }
+.group.is-here { border-color: var(--ink); }
+.group span { padding: 0 12px; color: var(--muted); }
+.group span:first-child { color: var(--ink); font-weight: 500; }
+.group span + span { border-left: 1px solid var(--line); }
+
 .keys { padding: 14px 32px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12.5px; color: var(--muted); }
 kbd { font: 11.5px var(--mono); color: var(--ink); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface); }
 
@@ -87,10 +107,10 @@ kbd { font: 11.5px var(--mono); color: var(--ink); border: 1px solid var(--line)
   main { grid-template-columns: minmax(0, 1fr); height: auto; }
   .stage { border-right: 0; border-bottom: 1px solid var(--line); }
   .stage svg { height: 460px; }
-  .speaker, .keys, .log { padding-left: 16px; padding-right: 16px; }
+  .speaker, .speakers, .keys, .log { padding-left: 16px; padding-right: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fill, .key, .window { transition: none; }
+  .fill, .key, .window, .switch, .switch::after { transition: none; animation: none; }
 }
 </style>
 </head>
@@ -119,12 +139,23 @@ kbd { font: 11.5px var(--mono); color: var(--ink); border: 1px solid var(--line)
       </div>
     </div>
 
+    <div class="speakers">
+      <div class="together">
+        <div>
+          <h2 id="togetherLabel">All speakers together</h2>
+          <p id="layoutNote">Reading the speakers…</p>
+        </div>
+        <button class="switch" id="switch" role="switch" aria-checked="false" aria-labelledby="togetherLabel" disabled></button>
+      </div>
+      <div class="groups" id="groups"></div>
+    </div>
+
     <div class="keys">
       <span><kbd>↑</kbd> <kbd>↓</kbd> volume, hold to ramp</span>
       <span><kbd>←</kbd> <kbd>→</kbd> skip</span>
       <span><kbd>Space</kbd> play/pause</span>
-      <span><kbd>Enter</kbd> centre</span>
-      <span><kbd>M</kbd> menu, mute</span>
+      <span><kbd>Enter</kbd> centre, mute</span>
+      <span><kbd>M</kbd> menu, all speakers together</span>
     </div>
 
     <div class="log" id="log" aria-live="polite"><p class="empty">The board's log shows up here.</p></div>
@@ -175,10 +206,12 @@ const CODES = {
 
 const REPEAT_EVERY_MS = 108;
 const POLL_EVERY_MS = 700;
+const SWITCH_PATIENCE_MS = 12000;
 
 const keys = {};
 let sendingTimer = null;
 let nextLine = 0;
+let switching = null;
 
 
 const draw = (name, attrs, parent = remote) => {
@@ -271,8 +304,8 @@ const setStatus = (state, text) => {
 
 const tone = line => {
   if (line.startsWith("Button")) return "press";
-  if (/-> 200 in/.test(line) || / is at /.test(line)) return "ok";
-  if (/-> -?\d+ in/.test(line) || /down|failed|lost|no room|none of/i.test(line)) return "fail";
+  if (/-> 200 in/.test(line) || /^Found /.test(line)) return "ok";
+  if (/-> -?\d+ in/.test(line) || /down|failed|no speaker|none of/i.test(line)) return "fail";
   return "";
 };
 
@@ -293,6 +326,58 @@ const appendLog = ({ at, text: line }) => {
 
 const clock = ms => new Date(ms).toTimeString().slice(0, 8);
 
+const LAYOUT_NOTES = {
+  together: room => `Every speaker plays with the ${room.leader}.`,
+  home: room => `${room.name} plays with the ${room.leader}, the rest on their own.`,
+  mixed: () => "Grouped another way. Switch on to bring every speaker together.",
+};
+
+const sameGroups = (list, groups) => list.dataset.groups === JSON.stringify(groups);
+
+const showGroups = room => {
+  const list = document.getElementById("groups");
+  if (sameGroups(list, room.groups)) return;
+
+  list.dataset.groups = JSON.stringify(room.groups);
+  list.replaceChildren(...room.groups.map(names => {
+    const group = document.createElement("div");
+    group.className = "group";
+    group.classList.toggle("is-here", names.includes(room.name));
+    group.title = `${names[0]} leads`;
+    names.forEach(name => {
+      const label = document.createElement("span");
+      label.textContent = name;
+      group.append(label);
+    });
+    return group;
+  }));
+};
+
+const showLayout = room => {
+  const toggle = document.getElementById("switch");
+  const isTogether = room.layout === "together";
+  const isSettled = switching && (isTogether === switching.wantsTogether || Date.now() > switching.until);
+  if (isSettled) switching = null;
+
+  toggle.disabled = !room.online;
+  toggle.setAttribute("aria-checked", switching ? switching.wantsTogether : isTogether);
+  toggle.setAttribute("aria-busy", Boolean(switching));
+  document.getElementById("layoutNote").textContent = switching
+    ? (switching.wantsTogether ? "Bringing every speaker together…" : "Going back home…")
+    : room.online ? LAYOUT_NOTES[room.layout](room) : "Waiting for the speakers…";
+  showGroups(room);
+};
+
+const switchLayout = () => {
+  const toggle = document.getElementById("switch");
+  if (switching || toggle.disabled) return;
+
+  switching = { wantsTogether: toggle.getAttribute("aria-checked") !== "true", until: Date.now() + SWITCH_PATIENCE_MS };
+  toggle.setAttribute("aria-checked", switching.wantsTogether);
+  toggle.setAttribute("aria-busy", true);
+  sendFrame("menu", false);
+};
+
 const showRoom = room => {
   const label = document.getElementById("label");
   label.textContent = room.name;
@@ -302,6 +387,7 @@ const showRoom = room => {
     label.append(address);
   }
 
+  showLayout(room);
   if (!room.speaker) return setStatus("down", "speaker not found, press a button to search");
   if (!room.online) return setStatus("down", "speaker not answering");
 
@@ -343,6 +429,7 @@ document.addEventListener("keyup", event => {
 });
 
 window.addEventListener("blur", () => held && release(held));
+document.getElementById("switch").addEventListener("click", switchLayout);
 
 drawRemote();
 poll();

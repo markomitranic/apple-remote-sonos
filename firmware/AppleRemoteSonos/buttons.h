@@ -38,6 +38,7 @@ struct Batch {
   int tracks = 0;
   bool togglePlayback = false;
   bool toggleMute = false;
+  bool switchLayout = false;
 };
 
 Held held = {};
@@ -56,6 +57,7 @@ void collect(const Batch& change) {
   pending.tracks += change.tracks;
   pending.togglePlayback ^= change.togglePlayback;
   pending.toggleMute ^= change.toggleMute;
+  pending.switchLayout ^= change.switchLayout;
 }
 
 
@@ -72,18 +74,30 @@ Batch takePending() {
 }
 
 
-/**
- * Sends one batch to the room, waiting for each answer before the next request.
- * Returns whether the batch held anything to send.
- * @example send({ .volume = 6, .toggleMute = true }); // true
- */
-bool send(const Batch& batch) {
-  if (batch.volume) changeVolume(batch.volume);
-  if (batch.toggleMute) toggleMute();
-  if (batch.togglePlayback) togglePlayback();
-  if (batch.tracks) skipTracks(batch.tracks);
+bool hasChanges(const Batch& batch) {
+  return batch.volume || batch.tracks || batch.togglePlayback || batch.toggleMute || batch.switchLayout;
+}
 
-  return batch.volume || batch.toggleMute || batch.togglePlayback || batch.tracks;
+
+/**
+ * Sends one batch, waiting for each answer before the next request. Reads the house
+ * first, so playback goes to whoever leads SONOS_ROOM's group right now.
+ * @example send({ .volume = 6, .toggleMute = true });
+ */
+void send(const Batch& batch) {
+  if (WiFi.status() != WL_CONNECTED) return say("Wi-Fi is down, skipped a press");
+
+  House house = readHouse();
+  if (house.empty()) return;
+  if (named(house, SONOS_ROOM).id.isEmpty()) return say("No speaker called %s", SONOS_ROOM);
+
+  if (batch.switchLayout) house = switchLayout(house);
+  Speaker leader = leaderOf(house, named(house, SONOS_ROOM));
+
+  if (batch.volume || batch.switchLayout) changeVolume(house, batch.volume);
+  if (batch.toggleMute) toggleMute(leader);
+  if (batch.togglePlayback) togglePlayback(leader);
+  if (batch.tracks) skipTracks(leader, batch.tracks);
 }
 
 
@@ -99,8 +113,8 @@ void press(uint8_t button) {
     case PREVIOUS:    collect({ .tracks = -1 }); break;
     case PLAY:        collect({ .togglePlayback = true }); break;
     case PLAY_PAUSE:  collect({ .togglePlayback = true }); break;
-    case CENTER:      collect({ .togglePlayback = true }); break;
-    case MENU:        collect({ .toggleMute = true }); break;
+    case CENTER:      collect({ .toggleMute = true }); break;
+    case MENU:        collect({ .switchLayout = true }); break;
   }
 }
 

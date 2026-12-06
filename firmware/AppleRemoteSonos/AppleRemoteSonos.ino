@@ -1,8 +1,9 @@
 /**
  * Apple Remote to Sonos bridge.
  * Reads the aluminium Apple Remote through a 38 kHz IR receiver and sends
- * the matching UPnP command to one Sonos room over Wi-Fi. The board also
- * serves a web page with the same buttons, the room's volume and its log.
+ * the matching UPnP command to one Sonos room over Wi-Fi. Menu brings every
+ * speaker together and back home. The board also serves a web page with the
+ * same buttons, the room's volume, its groups and the log.
  */
 
 #define DECODE_NEC
@@ -15,20 +16,31 @@
 #include "web.h"
 
 const uint8_t IR_PIN = D2;
+const uint8_t BUSY_LED = LED_BUILTIN;
+const uint8_t LED_ON = LOW;
+const uint8_t LED_OFF = HIGH;
 const uint32_t READ_ROOM_EVERY_MS = 1000;
 
 
 /**
- * Sender task. Ships the pending batch whenever the previous one is done, and
- * keeps the room state fresh while the web page is open.
+ * Sender task. Ships the pending batch whenever the previous one is done, with the
+ * busy light on while the speakers work, and keeps the room state fresh while the
+ * web page is open.
  * @example xTaskCreate(sendForever, "sonos", 8192, nullptr, 1, nullptr);
  */
 void sendForever(void*) {
-  speaker = findSpeaker();
+  readHouse();
   uint32_t readAt = 0;
 
   for (;;) {
-    if (send(takePending())) readAt = 0;
+    Batch batch = takePending();
+
+    if (hasChanges(batch)) {
+      digitalWrite(BUSY_LED, LED_ON);
+      send(batch);
+      digitalWrite(BUSY_LED, LED_OFF);
+      readAt = 0;
+    }
 
     if (isWatched() && millis() - readAt >= READ_ROOM_EVERY_MS) {
       readAt = millis();
@@ -111,6 +123,8 @@ void readRemote() {
 void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
+  pinMode(BUSY_LED, OUTPUT);
+  digitalWrite(BUSY_LED, LED_OFF);
   connectWifi();
   MDNS.begin("apple-remote");
   startWeb();
