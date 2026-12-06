@@ -60,3 +60,7 @@ The Play:1 leading the Living Room usually answers in about 15 ms, but sometimes
 ## Slow speakers
 
 Presses never wait on the speaker. They add up in a pending batch: volume steps sum, play and mute toggles cancel in pairs, skips count. A separate task sends the batch as soon as the speaker has answered the previous one, so on a normal day every tap goes out right away. Three taps on + during a 3 second stall arrive as one +6.
+
+## Workflow
+
+This project commits straight to `main`. No pull requests.
