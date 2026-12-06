@@ -43,7 +43,7 @@ const char PAGE[] = R"page(<!doctype html>
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); }
-main { height: 100%; display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); }
+main { height: 100%; display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 
 .stage { display: grid; place-items: center; padding: 32px 16px; border-right: 1px solid var(--line); }
 .stage svg { height: min(78vh, 620px); width: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -206,10 +206,16 @@ const RING = { x: 35, y: 96, outer: 26, inner: 10 };
 
 const WEDGES = [
   { button: "up", from: -135, glyph: "+" },
-  { button: "next", from: -45, glyph: "⏭" },
+  { button: "next", from: -45 },
   { button: "down", from: 45, glyph: "−" },
-  { button: "previous", from: 135, glyph: "⏮" },
+  { button: "previous", from: 135 },
 ];
+
+const ICONS = {
+  next: "M-3.1 -2 l2.6 2 -2.6 2z M-0.5 -2 l2.6 2 -2.6 2z M2.3 -2 h0.8 v4 h-0.8z",
+  previous: "M3.1 -2 l-2.6 2 2.6 2z M0.5 -2 l-2.6 2 2.6 2z M-2.3 -2 h-0.8 v4 h0.8z",
+  play: "M-3 -2 l2.8 2 -2.8 2z M0.5 -2 h1 v4 h-1z M2.1 -2 h1 v4 h-1z",
+};
 
 const CODES = {
   menu: 0x01,
@@ -256,10 +262,17 @@ const wedgePath = from => {
   return `M${ax} ${ay} A${RING.outer} ${RING.outer} 0 0 1 ${bx} ${by} L${cx} ${cy} A${RING.inner} ${RING.inner} 0 0 0 ${dx} ${dy} Z`;
 };
 
+const drawGlyph = (button, glyph, [x, y], className) => {
+  if (ICONS[button]) return draw("path", { d: ICONS[button], transform: `translate(${x} ${y})`, class: className });
+
+  const text = draw("text", { x, y, class: className });
+  text.textContent = glyph;
+  return text;
+};
+
 const addKey = (button, shape, attrs, glyph, glyphAt, glyphClass = "glyph") => {
   const key = draw(shape, { ...attrs, class: "key", tabindex: "0", role: "button", "aria-label": button });
-  const label = draw("text", { x: glyphAt[0], y: glyphAt[1], class: glyphClass });
-  label.textContent = glyph;
+  const label = drawGlyph(button, glyph, glyphAt, glyphClass);
   keys[button] = { key, label };
 
   key.addEventListener("pointerdown", event => {
@@ -285,7 +298,7 @@ const drawRemote = () => {
 
   addKey("center", "circle", { cx: RING.x, cy: RING.y, r: RING.inner - 1.5 }, "", [RING.x, RING.y]);
   addKey("menu", "circle", { cx: 24, cy: 150, r: 8 }, "MENU", [24, 150], "glyph small");
-  addKey("play", "circle", { cx: 46, cy: 150, r: 8 }, "⏯", [46, 150]);
+  addKey("play", "circle", { cx: 46, cy: 150, r: 8 }, "", [46, 150]);
 };
 
 
