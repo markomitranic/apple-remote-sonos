@@ -36,9 +36,11 @@ void sendForever(void*) {
     Batch batch = takePending();
 
     if (hasChanges(batch)) {
+      uint32_t startedAt = millis();
       digitalWrite(BUSY_LED, LED_ON);
       send(batch);
       digitalWrite(BUSY_LED, LED_OFF);
+      say("Done in %u ms", millis() - startedAt);
       readAt = 0;
     }
 

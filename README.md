@@ -16,6 +16,8 @@ Build guide with parts, box and wiring: https://claude.ai/artifact/3CEyyA1qwHNMf
 
 The board serves a page at http://apple-remote.local with the same buttons as the remote, the room's volume, mute and playback, which speakers play together, and the firmware's log. Page buttons go through the same code as infrared presses, so it is a full stand-in for the remote and the way to see the log without a USB cable. Arrow keys, Space, Enter and M work too.
 
+On a phone the page is only the remote: a big wheel, Menu and play, and an LED that glows from a press until the board logs "Done in … ms". Add it to the home screen from http://apple-remote.local and it opens full screen like an app.
+
 ## Flashing the board
 
 1. Open `firmware/AppleRemoteSonos/AppleRemoteSonos.ino` in Arduino IDE 2.
